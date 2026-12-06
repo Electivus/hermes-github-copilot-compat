@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""Apply .github/repository-policy.json to a GitHub repository with the gh CLI (idempotent).
+
+    python3 scripts/apply_repo_policy.py Electivus/hermes-github-copilot-compat [--dry-run]
+
+Needs `gh` logged in as a repository admin. Rulesets are matched by name: an existing one is
+replaced, a missing one created. The `repository`, `actions` and `allowed_actions` sections are optional.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+POLICY = Path(__file__).resolve().parents[1] / ".github" / "repository-policy.json"
+
+
+def gh(method: str, path: str, body: dict | None = None, *, dry: bool = False) -> Any:
+    cmd = ["gh", "api", "-X", method, path, "-H", "Accept: application/vnd.github+json"]
+    if dry and method != "GET":
+        print(f"[dry-run] {method} {path} {json.dumps(body) if body else ''}")
+        return None
+    if body is not None:
+        cmd += ["--input", "-"]
+    done = subprocess.run(cmd, input=json.dumps(body) if body is not None else None, capture_output=True,
+                          text=True)
+    if done.returncode != 0:
+        raise SystemExit(f"{method} {path} failed: {done.stderr.strip() or done.stdout.strip()}")
+    return json.loads(done.stdout) if done.stdout.strip() else None
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("repo", help="owner/name")
+    ap.add_argument("--dry-run", action="store_true")
+    a = ap.parse_args()
+    policy = json.loads(POLICY.read_text())
+    base = f"repos/{a.repo}"
+    dry = a.dry_run
+
+    if "repository" in policy:
+        repo = dict(policy["repository"])
+        topics = repo.pop("topics", None)
+        if visibility_keys := sorted({"visibility", "private"} & repo.keys()):
+            raise SystemExit(f"{POLICY.name} sets {', '.join(visibility_keys)}: "
+                             "no script changes a repository's visibility")
+        gh("PATCH", base, repo, dry=dry)
+        if topics is not None:
+            gh("PUT", f"{base}/topics", {"names": topics}, dry=dry)
+        print("repository settings: ok")
+
+    if "actions" in policy:
+        gh("PUT", f"{base}/actions/permissions", policy["actions"], dry=dry)
+        if policy["actions"].get("allowed_actions") == "selected":
+            gh("PUT", f"{base}/actions/permissions/selected-actions", policy["allowed_actions"], dry=dry)
+        gh("PUT", f"{base}/actions/permissions/workflow", policy["workflow"], dry=dry)
+        print("actions policy: ok")
+
+    listed = gh("GET", f"{base}/rulesets?includes_parents=false&targets=branch,tag,push&per_page=100") or []
+    existing = {r["name"]: r["id"] for r in listed}
+    for ruleset in policy.get("rulesets", []):
+        if ruleset["name"] in existing:
+            gh("PUT", f"{base}/rulesets/{existing[ruleset['name']]}", ruleset, dry=dry)
+            print(f"ruleset updated: {ruleset['name']}")
+        else:
+            gh("POST", f"{base}/rulesets", ruleset, dry=dry)
+            print(f"ruleset created: {ruleset['name']}")
+
+    security = policy.get("security", {})
+    if security.get("vulnerability_alerts"):
+        gh("PUT", f"{base}/vulnerability-alerts", dry=dry)
+    if security.get("automated_security_fixes"):
+        gh("PUT", f"{base}/automated-security-fixes", dry=dry)
+    print("dependabot alerts and security updates: ok")
+    if security.get("private_vulnerability_reporting"):
+        gh("PUT", f"{base}/private-vulnerability-reporting", dry=dry)
+        print("private vulnerability reporting: ok")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

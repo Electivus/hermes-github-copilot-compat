@@ -95,7 +95,7 @@ HERMES_AGENT_SRC=<hermes-agent checkout> PYTEST_SITE=<site-packages that holds p
 
 Use a throwaway `HERMES_HOME` and `HOME` for that run.
 
-CI runs the offline tests on every push and pull request. The `hermes` job of the same workflow runs every test, the Hermes ones included, against a pinned Hermes commit; it runs only by hand (Actions, CI, Run workflow), with fake credentials and no request to Copilot.
+CI runs the offline tests on every pull request and on every push to `main`. The `hermes` job of the same workflow runs every test, the Hermes ones included, against a pinned Hermes commit; it runs only by hand (Actions, CI, Run workflow), with fake credentials and no request to Copilot.
 
 | File | Contents |
 | --- | --- |
@@ -107,6 +107,10 @@ CI runs the offline tests on every push and pull request. The `hermes` job of th
 | `wire.py` | The httpx transport that carries both transports |
 | `client.py` | The OpenAI client class and its async twin for Hermes' auxiliary tasks |
 | `provider.py` | The Hermes provider profile |
+
+## Security
+
+Report a vulnerability privately, as [SECURITY.md](SECURITY.md) describes. Never share a token, or a request or response body, in an issue or a pull request.
 
 ## License
 

@@ -22,6 +22,16 @@ jobs:
       - run: pip install -r requirements-dev.txt
       - run: python -m pytest -q
 
+  # Replaces the push ruleset, which GitHub turns off when a repository becomes public. Reads no secret.
+  check-forbidden:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 scripts/check_forbidden.py
+
   # Run by hand (Actions > CI > Run workflow): the tests that load the plugin into a real Hermes, at a
   # fixed Hermes commit, with fake credentials and a fake Copilot on the loopback. It reads no secret.
   hermes:

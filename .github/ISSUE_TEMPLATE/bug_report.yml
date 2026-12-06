@@ -1,0 +1,56 @@
+name: Bug report
+description: The plugin does not work as the README says.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Remove tokens, account ids and private prompts from everything you paste. Never paste a request or response body.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you file
+      options:
+        - label: I reproduced this on the latest `main`.
+          required: true
+        - label: I searched open and closed issues and did not find it.
+          required: true
+  - type: input
+    id: hermes-version
+    attributes:
+      label: Hermes version or commit
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Model id
+      description: As in `hermes chat --provider github-copilot-compat -m <id>`.
+      placeholder: claude-haiku-4.5
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Give each command as you typed it.
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output
+      description: The error, as text, with secrets removed.
+      render: text
