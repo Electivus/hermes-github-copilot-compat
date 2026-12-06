@@ -1,16 +1,18 @@
 # Going public
 
-Steps for the day the repository changes from private to public. Run them in order. The visibility change is the last one and is a maintainer decision.
+How this repository was opened. The first plan was to change a private repository to public. What was done instead: the private repository was deleted and recreated as a public one with only `main`, after the whole history was audited. Nothing outside `main` (pull requests, issues, Actions runs, rulesets, settings) carried over, so the protections below were applied again by hand on the new repository. The audit steps (1 to 6) are the ones to repeat before any such step, and the steps from 7 on are what was applied to the public repository.
+
+Which path to use is a maintainer decision. Deleting a repository cannot be undone, so back up what exists only on GitHub first (rulesets, settings, pull requests, issues, Actions history).
 
 `R=Electivus/hermes-github-copilot-compat`, and `gh` must be logged in as an admin of it.
 
-## State already in place while private
+## State kept while the repository was private
 
 - The `main` ruleset, once the policy is applied (step 6), needs a pull request and the `test` and `check-forbidden` checks. It allows squash merges only, keeps history linear, and forbids force-push and deletion. Nobody can bypass it. Until step 6, the live rule requires only `test`.
 - The tag ruleset forbids moving or deleting `v*` tags.
 - The push ruleset (`Block secrets and runtime files`) blocks `.env` files, databases, keys and files over 1 MB. GitHub turns push rulesets off when a private repository becomes public, so this one stops protecting the repository at the change (see step 10).
 - Dependabot alerts and security updates are on. `.github/dependabot.yml` covers GitHub Actions and pip.
-- `.github/repository-policy.json` holds these rules. `python3 scripts/apply_repo_policy.py $R --dry-run` shows what it would change, and without `--dry-run` it applies them again. It never changes visibility. It still tries to apply the push ruleset, which a public repository does not accept, so run it only while the repository is private, and never after the change (see step 10).
+- `.github/repository-policy.json` holds these rules. `python3 scripts/apply_repo_policy.py $R --dry-run` shows what it would change, and without `--dry-run` it applies them again. It never changes visibility. On a public repository it skips the push ruleset, which GitHub does not accept there (see step 10), so it is safe to run again.
 
 ## Before the change
 
@@ -42,15 +44,17 @@ Steps for the day the repository changes from private to public. Run them in ord
    ```
    It must print both `test` and `check-forbidden`. If either is missing, stop: do not change the visibility until it is fixed.
 
-## Last step before opening
+## Opening
 
-Only after step 6 showed both checks:
+Only after step 6 showed both checks. To change the visibility of an existing private repository:
 
 ```bash
 gh repo edit $R --visibility public --accept-visibility-change-consequences
 ```
 
-## Right after the change
+The path used here was to recreate the repository as public instead. A new public repository has no rulesets and no protections at all until you apply them, so do step 6 and steps 7 to 10 right after creating it, before anything else is pushed. The push ruleset is not applied; `check-forbidden` replaces it (step 10). Do not change the visibility with a script.
+
+## Right after the repository is public
 
 These need a public repository, and the API refuses them while it is private. Do 7 to 10 in this order, and do not announce the repository until they are done.
 
@@ -72,7 +76,7 @@ These need a public repository, and the API refuses them while it is private. Do
      -f 'security_and_analysis[secret_scanning_non_provider_patterns][status]=enabled'
    ```
    Validity checks are separate and optional: `secret_scanning_validity_checks` is [not in the documented PATCH body](https://docs.github.com/en/rest/repos/repos#update-a-repository), and partner validity checks [need GitHub Secret Protection](https://docs.github.com/en/code-security/how-tos/secure-your-secrets/customize-leak-detection/enable-validity-checks). Turn them on in the repository's Settings, Advanced Security, only if the plan has it.
-10. Check the rulesets. GitHub [disables push rulesets when a private repository becomes public](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/managing-repository-settings/setting-repository-visibility#changing-from-private-to-public), and they cannot be turned on again there: [push rulesets exist only in private and internal repositories](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/about-rulesets#push-rulesets). So do not run `scripts/apply_repo_policy.py` again (with or without `--dry-run`: it would try to recreate the push ruleset and fail) and do not use the Settings page to bring it back. The `check-forbidden` job of CI replaces it: it fails a pull request that adds a `.env` file, a database, a `*.pem`, `*.key`, `*.p12` or `*.pfx` file, or a file over 1 MiB. It runs on pull requests, on pushes to `main` and on a manual run of the workflow, and step 6 made it required. Secret scanning and push protection (step 9) cover the secrets themselves. Check all of it, then drop the dead ruleset:
+10. Check the rulesets. GitHub [disables push rulesets when a private repository becomes public](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/managing-repository-settings/setting-repository-visibility#changing-from-private-to-public), and they cannot be turned on again there: [push rulesets exist only in private and internal repositories](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/about-rulesets#push-rulesets). A recreated public repository never has it. `scripts/apply_repo_policy.py` skips it on a public repository; do not use the Settings page to bring it back. The `check-forbidden` job of CI replaces it: it fails a pull request that adds a `.env` file, a database, a `*.pem`, `*.key`, `*.p12` or `*.pfx` file, or a file over 1 MiB. It runs on pull requests, on pushes to `main` and on a manual run of the workflow, and step 6 made it required. Secret scanning and push protection (step 9) cover the secrets themselves. Check all of it, then drop the dead ruleset:
     ```bash
     gh api repos/$R/rulesets --jq '.[]|"\(.name) \(.target) \(.enforcement)"'
     gh api repos/$R/rules/branches/main --jq '.[]|select(.type=="required_status_checks").parameters.required_status_checks[].context'

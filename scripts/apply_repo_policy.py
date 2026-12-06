@@ -4,7 +4,7 @@
     python3 scripts/apply_repo_policy.py Electivus/hermes-github-copilot-compat [--dry-run]
 
 Needs `gh` logged in as a repository admin. Rulesets are matched by name: an existing one is
-replaced, a missing one created. The `repository`, `actions` and `allowed_actions` sections are optional.
+replaced, a missing one created. A public repository takes no push ruleset, so it is skipped there. The `repository`, `actions` and `allowed_actions` sections are optional.
 """
 
 from __future__ import annotations
@@ -62,7 +62,11 @@ def main() -> int:
 
     listed = gh("GET", f"{base}/rulesets?includes_parents=false&targets=branch,tag,push&per_page=100") or []
     existing = {r["name"]: r["id"] for r in listed}
+    public = gh("GET", base)["visibility"] == "public"
     for ruleset in policy.get("rulesets", []):
+        if public and ruleset["target"] == "push":
+            print(f"ruleset skipped (push rulesets exist only in private repositories): {ruleset['name']}")
+            continue
         if ruleset["name"] in existing:
             gh("PUT", f"{base}/rulesets/{existing[ruleset['name']]}", ruleset, dry=dry)
             print(f"ruleset updated: {ruleset['name']}")
