@@ -147,7 +147,11 @@ EXCHANGE = TokenExchange()
 
 class StoppableRead:
     """One HTTP read that ``stop`` ends at once from any thread by shutting its socket down. httpx bounds each
-    operation of a request, not the request, and closing a client leaves a read it is running waiting."""
+    operation of a request, not the request, and closing a client leaves a read it is running waiting.
+
+    It shuts down a duplicate of each connected socket's descriptor: TLS detaches the socket httpcore connected
+    and reads through a new one, and ``shutdown`` reaches the connection through any descriptor of it, in
+    the handshake too. ``finish`` closes the duplicates so the connection can close once httpx closes it."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -162,19 +166,24 @@ class StoppableRead:
         sock = info["return_value"].get_extra_info("socket")
         if sock is None:
             return
+        duplicate = sock.dup()
         with self._lock:
-            self._sockets.append(sock)
-            stopped = self._stopped
-        if stopped:
-            _shut(sock)
+            self._sockets.append(duplicate)
+            if self._stopped:
+                _shut(duplicate)
 
     def stop(self, *, closed: bool = False) -> None:
         with self._lock:
             self._stopped = True
             self.closed = self.closed or closed
-            sockets = list(self._sockets)
+            for sock in self._sockets:
+                _shut(sock)
+
+    def finish(self) -> None:
+        with self._lock:
+            sockets, self._sockets = self._sockets, []
         for sock in sockets:
-            _shut(sock)
+            sock.close()
 
 
 def _shut(sock: socket.socket) -> None:
@@ -252,6 +261,7 @@ class CompatSession:
             deadline.cancel()
             with self._http_lock:
                 self._reads.discard(read)
+            read.finish()
         self.catalogs.put(catalog)
         return catalog
 
