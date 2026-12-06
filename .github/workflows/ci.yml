@@ -1,0 +1,61 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - run: pip install -r requirements-dev.txt
+      - run: python -m pytest -q
+
+  # Run by hand (Actions > CI > Run workflow): the tests that load the plugin into a real Hermes, at a
+  # fixed Hermes commit, with fake credentials and a fake Copilot on the loopback. It reads no secret.
+  hermes:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      HERMES_REF: 081854ff2bb658b366834aa245550d8841b097bd
+      # Hermes' own test setting: no dependency install or relaunch while the tests import Hermes.
+      HERMES_DISABLE_LAZY_INSTALLS: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # A name with a hyphen, as in a clone: the repo root holds __init__.py, and pytest would import
+          # a directory named like a package a second time under that name.
+          path: github-copilot-compat
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: NousResearch/hermes-agent
+          ref: ${{ env.HERMES_REF }}
+          path: hermes-agent
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@fac544c07dec837d0ccb6301d7b5580bf5edae39 # 8.2.0
+        with:
+          version: '0.12.13'
+      - name: Install Hermes' locked dependencies and its test tools
+        run: uv sync --locked --python 3.14 --group dev --project hermes-agent
+      - name: Run every test, the Hermes ones included, and fail on any skip
+        working-directory: github-copilot-compat
+        run: |
+          set -o pipefail
+          test "$(git -C ../hermes-agent rev-parse HEAD)" = "$HERMES_REF"
+          HERMES_HOME="$RUNNER_TEMP/hermes-home" HERMES_AGENT_SRC="$GITHUB_WORKSPACE/hermes-agent" \
+            PYTHONPATH="$GITHUB_WORKSPACE/hermes-agent" \
+            ../hermes-agent/.venv/bin/python -m pytest -q -rs | tee "$RUNNER_TEMP/pytest.log"
+          ! grep -q SKIPPED "$RUNNER_TEMP/pytest.log"

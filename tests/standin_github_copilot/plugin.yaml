@@ -1,0 +1,4 @@
+name: github-copilot
+kind: model-provider
+version: 0.0.0
+description: Test stand-in for the labs plugin's copilot profile (same name, hosts and Responses fields).

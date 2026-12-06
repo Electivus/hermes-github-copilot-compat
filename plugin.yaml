@@ -1,0 +1,10 @@
+name: github-copilot-compat
+kind: model-provider
+version: 0.1.0
+description: >
+  GitHub Copilot as a Hermes model provider over two transports: Chat Completions for every model
+  that advertises /chat/completions and not /responses, and Responses over WebSocket (a -ws model, WebSocket only, no HTTP
+  fallback) for every model that advertises ws:/responses. It reuses the Copilot credential Hermes already
+  holds (COPILOT_GITHUB_TOKEN, GH_TOKEN, GITHUB_TOKEN, or hermes auth add copilot).
+author: Electivus
+homepage: https://github.com/Electivus/hermes-github-copilot-compat
