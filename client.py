@@ -3,16 +3,25 @@
 Hermes' auxiliary client asks a client class for its async counterpart through ``HERMES_ASYNC_CLIENT``; the
 default rebuild would drop the transport and send the request to Copilot over plain HTTP. The twin here runs
 the sync client in a worker thread, so both transports, the model ids and the levels behave the same.
+
+Hermes' auxiliary tasks (the session title, context compression, vision and the rest) call
+``chat.completions.create`` whatever wire the model runs on, and Hermes puts its Chat-to-Responses adapter only
+around a client it built itself, not around one a provider supplies. A ``-ws`` model has no Chat Completions
+route, so ``chat.completions.create`` sends its request through that same adapter, onto the WebSocket.
 """
 
 from __future__ import annotations
 
 import asyncio
+from functools import cached_property
 from types import SimpleNamespace
 from typing import Any
 from collections.abc import AsyncIterator, Iterable
 
 import openai
+from openai.resources.chat import Chat, Completions
+
+from .session import CATALOGS
 
 
 class AsyncCompatClient:
@@ -48,5 +57,25 @@ async def _events(stream: Iterable[Any]) -> AsyncIterator[Any]:
             await asyncio.to_thread(close)
 
 
+class CompatCompletions(Completions):
+    def create(self, **kwargs: Any) -> Any:
+        model = kwargs.get("model")
+        if isinstance(model, str) and CATALOGS.latest().route(model).transport == "ws":
+            from agent.auxiliary_client import CodexAuxiliaryClient
+
+            return CodexAuxiliaryClient(self._client, model).chat.completions.create(**kwargs)
+        return super().create(**kwargs)
+
+
+class CompatChat(Chat):
+    @cached_property
+    def completions(self) -> CompatCompletions:
+        return CompatCompletions(self._client)
+
+
 class CompatClient(openai.OpenAI):
     HERMES_ASYNC_CLIENT = AsyncCompatClient
+
+    @cached_property
+    def chat(self) -> CompatChat:
+        return CompatChat(self)

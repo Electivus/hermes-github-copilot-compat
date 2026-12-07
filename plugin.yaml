@@ -1,6 +1,6 @@
 name: github-copilot-compat
 kind: model-provider
-version: 0.1.0
+version: 0.1.1
 description: >
   GitHub Copilot as a Hermes model provider over two transports: Chat Completions for every model
   that advertises /chat/completions and not /responses, and Responses over WebSocket (a -ws model, WebSocket only, no HTTP

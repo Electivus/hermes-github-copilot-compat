@@ -52,6 +52,8 @@ A model that a policy disables, or that does not support tool calls, is left out
 
 **Models.** A Chat Completions model keeps its Copilot id, such as `claude-haiku-4.5`. A model that also lists `/responses` gets no Chat Completions entry, as in the Pi extension: VS Code calls such a model on Responses only, and Copilot answers `mai-code-2` and `mai-code-2-flash` on Chat Completions with a 400. A Responses model has the suffix `-ws`, such as `gpt-5.4-nano-ws`, and runs on the WebSocket and nowhere else. A `-ws` request that cannot open its socket is an error, never an HTTP request.
 
+**Auxiliary tasks.** Hermes' auxiliary tasks (the session title and context compression among them) default to the main model and ask its client for Chat Completions. For a `-ws` model the client sends such a request over the WebSocket, through the adapter Hermes itself puts around a Responses-only model of a built-in provider, so these tasks need no setting of their own. A failure Copilot reports there reaches Hermes as an error with Copilot's code and message, which Hermes logs (`Title generation failed: ...`).
+
 **Reasoning effort.** A level goes out only when the catalog declares it for the model. Any other level is dropped, not rounded to a declared one, because Copilot answers a level outside the declared ones with a 400.
 
 **Context size.** A model defaults to the size Copilot recommends for it. When that is smaller than the whole prompt budget, the same model also has an entry with the suffix `-long` (`claude-haiku-5.5-long`, `gpt-6-luna-ws-long`) whose context window is the whole budget, computed as VS Code computes it.
