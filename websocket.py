@@ -16,6 +16,7 @@ from typing import Any
 from collections.abc import Iterator, Mapping
 
 import httpx
+import openai
 from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidStatus, InvalidURI
 from websockets.sync.client import ClientConnection, connect
 
@@ -35,13 +36,15 @@ def _status_of(message: Mapping[str, Any]) -> int:
     return 400
 
 
-def error_response(status: int, message: str, code: str | None = None, kind: str | None = None) -> httpx.Response:
+def error_response(
+    status: int, message: str, code: str | None = None, kind: str | None = None, request: httpx.Request | None = None
+) -> httpx.Response:
     """An HTTP error the OpenAI SDK raises as an API status error, so Hermes classifies it as it would a REST one."""
     error = {"message": message[:MAX_ERROR_MESSAGE], "code": code, "type": kind}
-    return httpx.Response(status, json={"error": error}, headers={"content-type": "application/json"})
+    return httpx.Response(status, json={"error": error}, headers={"content-type": "application/json"}, request=request)
 
 
-def _error_frame_response(message: Mapping[str, Any]) -> httpx.Response:
+def _error_frame_response(message: Mapping[str, Any], request: httpx.Request | None = None) -> httpx.Response:
     nested = message.get("error")
     detail: Mapping[str, Any] = nested if isinstance(nested, dict) else message
     text, code, kind = (detail.get(key) for key in ("message", "code", "type"))
@@ -50,7 +53,26 @@ def _error_frame_response(message: Mapping[str, Any]) -> httpx.Response:
         text if isinstance(text, str) else "Copilot WebSocket returned an error",
         code if isinstance(code, str) else None,
         kind if isinstance(kind, str) else None,
+        request,
     )
+
+
+_STATUS_ERRORS: dict[int, type[openai.APIStatusError]] = {
+    400: openai.BadRequestError,
+    401: openai.AuthenticationError,
+    403: openai.PermissionDeniedError,
+    404: openai.NotFoundError,
+    409: openai.ConflictError,
+    422: openai.UnprocessableEntityError,
+    429: openai.RateLimitError,
+}
+
+
+def _status_error(response: httpx.Response) -> openai.APIStatusError:
+    """The error the OpenAI SDK raises for ``response`` when it is the answer to the request."""
+    status, body = response.status_code, response.json()
+    kind = _STATUS_ERRORS.get(status) or (openai.InternalServerError if status >= 500 else openai.APIStatusError)
+    return kind(f"Error code: {status} - {body}", response=response, body=body["error"])
 
 
 def _parse_frame(raw: Any) -> dict[str, Any] | None:
@@ -97,13 +119,25 @@ def _close(socket: ClientConnection) -> None:
 
 
 class SocketStream(httpx.SyncByteStream):
-    """The body of a response: each frame the socket delivers, as one event, until a terminal one."""
+    """The body of a response: each frame the socket delivers, as one event, until a terminal one.
 
-    def __init__(self, socket: ClientConnection, first: str, read_timeout: float | None, sockets: OpenSockets):
+    An error frame is Copilot's answer to the request, not a broken read. It ends the body with the same API
+    status error the SDK raises for that frame before the first event, so Hermes retries both alike.
+    """
+
+    def __init__(
+        self,
+        socket: ClientConnection,
+        first: str,
+        read_timeout: float | None,
+        sockets: OpenSockets,
+        request: httpx.Request,
+    ):
         self._socket = socket
         self._pending: str | None = first
         self._read_timeout = read_timeout
         self._sockets = sockets
+        self._request = request
         self._closed = threading.Event()
 
     def __iter__(self) -> Iterator[bytes]:
@@ -115,7 +149,7 @@ class SocketStream(httpx.SyncByteStream):
                 if message is None or not isinstance(raw, str):
                     raise httpx.ReadError("Invalid Copilot WebSocket response frame")
                 if message["type"] == "error":
-                    raise httpx.ReadError(_error_frame_text(message))
+                    raise _status_error(_error_frame_response(message, self._request))
                 yield _sse(raw)
                 if message["type"] in TERMINAL_EVENTS:
                     return
@@ -140,12 +174,6 @@ class SocketStream(httpx.SyncByteStream):
         _close(self._socket)
 
 
-def _error_frame_text(message: Mapping[str, Any]) -> str:
-    body = _error_frame_response(message).json()["error"]
-    code = f" ({body['code']})" if body.get("code") else ""
-    return f"Copilot WebSocket error{code}: {body['message']}"
-
-
 class _NoDebugLogger(logging.LoggerAdapter):
     """The websockets logger without its DEBUG level, which prints every handshake header, Authorization too."""
 
@@ -161,14 +189,17 @@ def open_response_stream(
     headers: Mapping[str, str],
     frame: str,
     sockets: OpenSockets,
+    request: httpx.Request,
     *,
     connect_timeout: float | None = DEFAULT_CONNECT_TIMEOUT,
     read_timeout: float | None = None,
 ) -> httpx.Response:
-    """Send ``frame`` on a new socket to ``url`` and return the answer as an event stream.
+    """Send ``frame`` on a new socket to ``url`` and return the answer to ``request`` as an event stream.
 
     A handshake the server refuses, or an error frame before any event, becomes an HTTP error response with
-    that status. A socket that cannot be opened raises the matching ``httpx`` transport error.
+    that status; an error frame after it, the API status error for that response. A socket that cannot be
+    opened, that closes before a terminal event or that sends a frame that is not an event raises the matching
+    ``httpx`` transport error.
     """
     try:
         socket = connect(
@@ -208,7 +239,7 @@ def open_response_stream(
     return httpx.Response(
         200,
         headers={"content-type": "text/event-stream"},
-        stream=SocketStream(socket, first, read_timeout, sockets),
+        stream=SocketStream(socket, first, read_timeout, sockets, request),
     )
 
 
