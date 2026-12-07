@@ -531,6 +531,12 @@ SERVICE_ERRORS = {
     "server error": event("error", status=500, error={"type": "server_error", "code": "server_error", "message": "boom"}),
     "rate limit": event("error", status=429, error={"code": "rate_limit_exceeded", "message": "Too many requests"}),
     "invalid request": event("error", status=400, error={"code": "invalid_request_body", "message": "Bad input"}),
+    "unavailable without status": event(
+        "error", error={"code": "service_unavailable", "message": "service temporarily unavailable, please retry"}
+    ),
+    "invalid request without status": event(
+        "error", error={"type": "invalid_request_error", "code": "invalid_value", "message": "Bad input"}
+    ),
 }
 FAILED = event("response.failed", response={**RESPONSE, "status": "failed", "error": {"code": "server_error", "message": "x"}})
 
@@ -553,10 +559,11 @@ def test_a_rate_limit_after_the_first_event_is_retried_as_often_as_a_failed_resp
     assert requests_for_a_turn(fake, [STARTED, SERVICE_ERRORS["rate limit"]]) == requests_for_a_turn(fake, [STARTED, FAILED])
 
 
-def test_an_invalid_request_refused_after_the_first_event_is_not_sent_again(fake, no_retry_waits):
+@pytest.mark.parametrize("name", ["invalid request", "invalid request without status"])
+def test_an_invalid_request_refused_after_the_first_event_is_not_sent_again(fake, no_retry_waits, name):
     recovery_cycles(5)
 
-    assert requests_for_a_turn(fake, [STARTED, SERVICE_ERRORS["invalid request"]]) == 1
+    assert requests_for_a_turn(fake, [STARTED, SERVICE_ERRORS[name]]) == 1
 
 
 def test_a_socket_that_closes_after_the_first_event_is_retried_as_a_dropped_connection(fake, no_retry_waits):
@@ -568,7 +575,68 @@ def test_a_socket_that_closes_after_the_first_event_is_retried_as_a_dropped_conn
     assert dropped > refused
 
 
-@pytest.mark.parametrize("name", ["server error", "invalid request"])
+def without_status(code=None, kind=None):
+    error = {"code": code, "message": f"{code or kind} from Copilot"}
+    return event("error", error={**error, "type": kind} if kind else error)
+
+
+def turn_after_a_failed_stream(fake, frame):
+    """One agent turn whose first request streams a text delta and then ``frame``; Copilot answers the next."""
+    fake.scenario.catalog = sample_catalog()
+    fake.scenario.ws_frames_per_socket = [[*text_events("partial")[:3], frame]]
+    fake.scenario.ws_frames = text_events("the whole answer")
+    agent = agent_for(fake, "gpt-6-luna-ws", "codex_responses")
+    try:
+        result = agent.run_conversation("hi")
+    finally:
+        agent.close()
+    return len(fake.requests("GET", "/responses")), result
+
+
+@pytest.mark.parametrize("code", [
+    "service_unavailable", "model_overloaded", "internal_error", "session_expired", "rate_limited",
+    "user_model_rate_limited", "user_global_rate_limited:enterprise", "integration_rate_limited",
+    "agent_mode_limit_exceeded", "a_code_copilot_has_not_documented",
+])
+def test_a_transient_error_without_a_status_after_a_text_delta_is_retried_and_the_turn_completes(
+    fake, no_retry_waits, code
+):
+    requests, result = turn_after_a_failed_stream(fake, without_status(code))
+
+    assert requests == 2
+    assert result["final_response"] == "the whole answer"
+    assert [m["content"] for m in result["messages"] if m["role"] == "assistant"] == ["the whole answer"]
+
+
+@pytest.mark.parametrize("frame", [
+    without_status("bad_request"), without_status("invalid_value", kind="invalid_request_error"),
+    without_status("content_filter"), without_status("request_too_large"), without_status("quota_exceeded"),
+    without_status("free_quota_exceeded"), without_status("overage_limit_reached"),
+    without_status("billing_not_configured"), without_status("additional_spend_limit_reached"),
+])
+def test_a_refusal_without_a_status_after_a_text_delta_is_not_sent_again(fake, no_retry_waits, frame):
+    requests, result = turn_after_a_failed_stream(fake, frame)
+
+    assert requests == 1
+    assert "the whole answer" not in result["final_response"]
+
+
+@pytest.mark.parametrize("cycles", [0, 5])
+@pytest.mark.parametrize(("code", "status"), [
+    ("user_global_rate_limited:enterprise", 429), ("model_overloaded", 429), ("quota_exceeded", 402),
+    ("content_filter", 422), ("not_found", 404), ("request_too_large", 413), ("bad_request", 400),
+    ("service_unavailable", 503), ("internal_error", 500), ("a_code_copilot_has_not_documented", 500),
+])
+def test_an_error_without_a_status_costs_what_copilots_status_for_its_code_costs(
+    fake, no_retry_waits, code, status, cycles
+):
+    recovery_cycles(cycles)
+    with_status = event("error", status=status, error=without_status(code)["error"])
+
+    assert requests_for_a_turn(fake, [STARTED, without_status(code)]) == requests_for_a_turn(fake, [STARTED, with_status])
+
+
+@pytest.mark.parametrize("name", ["server error", "invalid request", "unavailable without status"])
 def test_an_auxiliary_task_sends_an_error_frame_after_the_first_event_as_often_as_one_before_it(fake, auxiliary, name):
     fake.scenario.catalog = sample_catalog()
     request = dict(task="compression", messages=[{"role": "user", "content": "summarise this"}],

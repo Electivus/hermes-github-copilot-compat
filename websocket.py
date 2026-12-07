@@ -28,12 +28,43 @@ MAX_ERROR_MESSAGE = 500
 _NEWLINES = re.compile(r"\r\n|\r|\n")
 
 
-def _status_of(message: Mapping[str, Any]) -> int:
+# The status of an error frame that has none, from its ``code`` up to any ``:``, or else its ``type``. The
+# codes are those VS Code's Copilot Chat client names a kind of failure by: rate limit, quota, content filter,
+# not found, request too large, bad request, service unavailable. Each gets the HTTP status of that failure.
+# ``invalid_request_error`` is the type of the request errors in OpenAI's WebSocket mode.
+_STATUS_BY_CODE: dict[str, int] = {
+    **dict.fromkeys(
+        ("rate_limited", "user_model_rate_limited", "user_global_rate_limited", "integration_rate_limited",
+         "model_overloaded", "agent_mode_limit_exceeded"),
+        429,
+    ),
+    **dict.fromkeys(
+        ("quota_exceeded", "free_quota_exceeded", "overage_limit_reached", "billing_not_configured",
+         "additional_spend_limit_reached"),
+        402,
+    ),
+    "content_filter": 422,
+    "not_found": 404,
+    "request_too_large": 413,
+    "bad_request": 400,
+    "invalid_request_error": 400,
+    "service_unavailable": 503,
+}
+# Any other code is a server error, as that client reads it: a transient one is retried instead of ending the
+# turn, and a permanent one costs the retries Hermes gives a 500.
+UNKNOWN_ERROR_STATUS = 500
+
+
+def _status_of(message: Mapping[str, Any], detail: Mapping[str, Any]) -> int:
     for key in ("status", "status_code"):
         value = message.get(key)
         if isinstance(value, int) and not isinstance(value, bool) and 400 <= value <= 599:
             return value
-    return 400
+    for value in (detail.get("code"), detail.get("type")):
+        name = value.split(":")[0] if isinstance(value, str) else None
+        if name in _STATUS_BY_CODE:
+            return _STATUS_BY_CODE[name]
+    return UNKNOWN_ERROR_STATUS
 
 
 def error_response(
@@ -49,7 +80,7 @@ def _error_frame_response(message: Mapping[str, Any], request: httpx.Request | N
     detail: Mapping[str, Any] = nested if isinstance(nested, dict) else message
     text, code, kind = (detail.get(key) for key in ("message", "code", "type"))
     return error_response(
-        _status_of(message),
+        _status_of(message, detail),
         text if isinstance(text, str) else "Copilot WebSocket returned an error",
         code if isinstance(code, str) else None,
         kind if isinstance(kind, str) else None,

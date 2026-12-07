@@ -198,20 +198,40 @@ def test_an_error_frame_before_any_event_is_an_http_error_with_its_status(harnes
     assert "slow down" in str(error.value)
 
 
-def test_an_error_frame_without_a_status_is_a_bad_request(harness, fake):
-    h = harness(sample_catalog())
-    fake.scenario.ws_frames = [event("error", error={"code": "model_not_supported", "message": "no such model"})]
+ERRORS_WITHOUT_A_STATUS = [
+    ({"code": "service_unavailable"}, openai.InternalServerError, 503),
+    ({"code": "internal_error"}, openai.InternalServerError, 500),
+    ({"code": "a_code_copilot_has_not_documented"}, openai.InternalServerError, 500),
+    ({"code": "model_overloaded"}, openai.RateLimitError, 429),
+    ({"code": "user_global_rate_limited:enterprise"}, openai.RateLimitError, 429),
+    ({"code": "quota_exceeded"}, openai.APIStatusError, 402),
+    ({"code": "content_filter"}, openai.UnprocessableEntityError, 422),
+    ({"code": "not_found"}, openai.NotFoundError, 404),
+    ({"code": "request_too_large"}, openai.APIStatusError, 413),
+    ({"code": "bad_request"}, openai.BadRequestError, 400),
+    ({"code": "model_not_supported", "type": "invalid_request_error"}, openai.BadRequestError, 400),
+]
 
-    with pytest.raises(openai.BadRequestError) as error:
+
+@pytest.mark.parametrize(("error", "kind", "status"), ERRORS_WITHOUT_A_STATUS,
+                         ids=[" ".join(error.values()) for error, _, _ in ERRORS_WITHOUT_A_STATUS])
+def test_an_error_frame_without_a_status_gets_the_status_copilot_gives_its_code(harness, fake, error, kind, status):
+    h = harness(sample_catalog())
+    fake.scenario.ws_frames = [event("error", error={**error, "message": "from Copilot"})]
+
+    with pytest.raises(openai.APIStatusError) as raised:
         ask(h.client)
 
-    assert error.value.code == "model_not_supported"
+    assert type(raised.value) is kind
+    assert raised.value.status_code == status
+    assert raised.value.code == error["code"]
 
 
 @pytest.mark.parametrize("frame", [
     event("error", status=429, error={"code": "rate_limited", "message": "slow down"}),
     event("error", status=503, error={"type": "server_error", "code": "overloaded", "message": "try later"}),
     event("error", error={"code": "model_not_supported", "message": "no such model"}),
+    event("error", error={"code": "service_unavailable", "message": "service temporarily unavailable, please retry"}),
 ])
 def test_an_error_frame_in_the_middle_of_the_stream_is_the_error_it_is_before_any_event(harness, fake, frame):
     h = harness(sample_catalog())
