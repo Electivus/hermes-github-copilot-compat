@@ -125,6 +125,11 @@ class FakeCopilot:
             return web.Response(status=401, text="expired")
         if self.scenario.chat_error is not None:
             return web.json_response(self.scenario.chat_error, status=self.scenario.chat_status)
+        if not self._serves_chat(seen.body.get("model")):
+            # What catalog.py reads off the catalog: Copilot answers a model that lists /responses, or that does
+            # not list /chat/completions, with a 400 on Chat Completions. The body is this fake's, not Copilot's.
+            error = {"message": "model is not supported on /chat/completions", "code": "unsupported_api_for_model"}
+            return web.json_response({"error": error}, status=400)
         if not seen.body.get("stream"):
             return web.json_response(self.scenario.chat_reply or {})
         response = web.StreamResponse(headers={"content-type": "text/event-stream"})
@@ -133,6 +138,13 @@ class FakeCopilot:
             await response.write(f"data: {json.dumps(chunk)}\n\n".encode())
         await response.write(b"data: [DONE]\n\n")
         return response
+
+    def _serves_chat(self, model: Any) -> bool:
+        for item in self.scenario.catalog.get("data", []):
+            if item.get("id") == model and "supported_endpoints" in item:
+                endpoints = item["supported_endpoints"] or []
+                return "/chat/completions" in endpoints and "/responses" not in endpoints
+        return True
 
     async def _responses(self, request: web.Request) -> web.StreamResponse:
         await self._record(request)
