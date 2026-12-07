@@ -34,7 +34,7 @@ Which path to use is a maintainer decision. Deleting a repository cannot be undo
    ```
    The audit in step 2 does not cover Actions logs, tags or pull request text.
 
-6. Still private, with this pull request merged into `main`: apply the policy, which makes `check-forbidden` a required check of `main`. This is what replaces the push ruleset, so do not skip it.
+6. With this pull request merged into `main`: apply the policy, which makes `check-forbidden` a required check of `main`. This is what replaces the push ruleset, so do not skip it. When changing the visibility of an existing private repository, do this while it is still private, before the change. On the recreate path, do it again right after creating the public repository (see Opening); the applier skips the push ruleset there.
    ```bash
    python3 scripts/apply_repo_policy.py $R
    ```
@@ -52,7 +52,7 @@ Only after step 6 showed both checks. To change the visibility of an existing pr
 gh repo edit $R --visibility public --accept-visibility-change-consequences
 ```
 
-The path used here was to recreate the repository as public instead. A new public repository has no rulesets and no protections at all until you apply them, so do step 6 and steps 7 to 10 right after creating it, before anything else is pushed. The push ruleset is not applied; `check-forbidden` replaces it (step 10). Do not change the visibility with a script.
+The path used here was to recreate the repository as public instead. A new public repository has no rulesets and no protections at all until you apply them, so repeat step 6 and do steps 7 to 10 right after creating it, before anything else is pushed. For step 6 there, run `python3 scripts/apply_repo_policy.py $R` on the new repository: it applies the `main` and tag rulesets and skips the push ruleset, which a public repository does not accept. Then run the `gh api repos/$R/rules/branches/main` command of step 6 and confirm it prints both `test` and `check-forbidden`; if either is missing, stop and fix it before anything else is pushed. `check-forbidden` replaces the push ruleset (step 10). Do not change the visibility with a script.
 
 ## Right after the repository is public
 
