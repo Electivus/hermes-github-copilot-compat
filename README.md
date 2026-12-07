@@ -11,7 +11,7 @@ This is an independent project. It is not affiliated with, endorsed by, or suppo
 
 ## Install
 
-Requires a Hermes with model provider plugins (`kind: model-provider`).
+Requires a Hermes with model provider plugins (`kind: model-provider`) whose `ProviderProfile` (`providers/base.py`) has the `classify_api_error` field, which the plugin uses to keep Hermes from resending a request that Copilot refused with `not_found` or `extension_blocked` (see Errors below). A Hermes without that field cannot load the plugin. The plugin is tested against the Hermes commit that the `hermes` CI job pins, `081854ff2bb658b366834aa245550d8841b097bd`, and was loaded on the `v0.23.6` tag. No older Hermes was tested, so neither is a minimum version.
 
 ```bash
 hermes plugins install Electivus/hermes-github-copilot-compat --enable
@@ -74,16 +74,17 @@ hermes config set auxiliary.vision.provider github-copilot-compat
 hermes config set auxiliary.vision.model claude-haiku-4.5
 ```
 
-**Errors.** Copilot refuses a WebSocket request with an `error` frame. Before or after the first response event, the plugin turns that frame into the error the OpenAI SDK raises for an HTTP answer with the same status, `code`, `type` and `message`. The plugin cuts the message to its first 500 characters and passes it on otherwise as Copilot sent it, without any sanitizing. The status is the frame's `status`, or its `status_code`, when it has one. A frame without either gets it from its `code` up to any `:`, or from its `type` when the code is not one of these:
+**Errors.** Copilot refuses a WebSocket request with an `error` frame. Before or after the first response event, the plugin turns that frame into the error the OpenAI SDK raises for an HTTP answer with the same status, `code`, `type` and `message`. In the error it hands the SDK, the plugin cuts the message to its first 500 characters and otherwise passes it on as Copilot sent it, without any sanitizing. The status is the frame's `status` field, or else its `status_code` field, when that is an integer from 400 to 599. A frame without either gets it from its `code` up to any `:`, or from its `type` when the code is not one of these:
 
-- 429 for a rate limit: `rate_limited`, `user_model_rate_limited`, `user_global_rate_limited`, `integration_rate_limited`, `model_overloaded`, `agent_mode_limit_exceeded`, OpenAI's `rate_limit_exceeded`, and `extension_blocked`.
+- 429 for a rate limit: `rate_limited`, `user_model_rate_limited`, `user_global_rate_limited`, `integration_rate_limited`, `model_overloaded`, `agent_mode_limit_exceeded`, and OpenAI's `rate_limit_exceeded`.
+- 429 also for `extension_blocked`, which is not a rate limit: it is handled as a refusal, below.
 - 402 for a quota: `quota_exceeded`, `free_quota_exceeded`, `overage_limit_reached`, `billing_not_configured`, `additional_spend_limit_reached`.
 - 422 for `content_filter`, 404 for `not_found`, 413 for `request_too_large`, and 503 for `service_unavailable`.
 - 400 for `bad_request`, `model_not_supported`, `unsupported_api_for_model`, and the type `invalid_request_error`.
 
-The codes are those VS Code's Copilot Chat client names a kind of failure by, plus the ones Copilot or OpenAI send with that HTTP status. Any other code, `internal_error` included, is 500: a transient error Copilot gives no known code is retried instead of ending the turn, and a permanent one costs the retries Hermes gives a 500. Hermes then classifies the error as it classifies the same answer from an HTTP endpoint: with the Hermes commit above, a 429 or 5xx is retried, and a 400 with an invalid-request code is not. Two codes without a status are the exception. VS Code's client gives up on `not_found` and `extension_blocked`, while Hermes retries a 404 whose message names no model and a 429, so the provider tells Hermes that the error is of no kind it knows and that retrying will not help; the error keeps its 404 or 429. A socket that closes before a terminal event, or a frame that is not an event, is a network failure, and Hermes retries it as one.
+The codes are those VS Code's Copilot Chat client names a kind of failure by, plus the ones Copilot or OpenAI send with that HTTP status. Any other code, `internal_error` included, is 500: a transient error Copilot gives no known code is retried instead of ending the turn, and a permanent one costs the retries Hermes gives a 500. Hermes then classifies the error as it classifies the same answer from an HTTP endpoint: with the Hermes commit above, a 429 or 5xx is retried, and a 400 with an invalid-request code is not. Two codes without a status are the exception. VS Code's client ends the turn on `not_found` and `extension_blocked` instead of sending the request again, while Hermes retries a 404 whose message names no model and a 429, so the provider tells Hermes, through the `classify_api_error` field, that the error is of no kind it knows and that retrying will not help; the error keeps its 404 or 429. A socket that closes before a terminal event, or a frame that is not an event, is a network failure, and Hermes retries it as one.
 
-When Hermes gives up, the chat shows the status and Copilot's message, which Hermes may shorten further. The code is not shown there; it is in Hermes' logs of each attempt.
+When Hermes gives up, the chat shows the status and Copilot's message, which Hermes may shorten further. Hermes leaves out the error's separate `code` field there, though the message itself may contain the same text; the code is in Hermes' logs of each attempt.
 
 **Reasoning effort.** A level goes out only when the catalog declares it for the model. Any other level is dropped, not rounded to a declared one, because Copilot answers a level outside the declared ones with a 400.
 
