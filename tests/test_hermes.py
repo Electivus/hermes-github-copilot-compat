@@ -491,3 +491,98 @@ def test_a_claude_turns_opaque_reasoning_goes_back_with_the_next_request(fake):
     replayed = [m for m in fake.requests("POST", "/chat/completions")[1].body["messages"] if m["role"] == "assistant"]
     assert replayed and replayed[0]["reasoning_opaque"] == "sealed-blob"
     assert replayed[0]["reasoning_text"] == "thinking it over"
+
+
+@pytest.fixture
+def no_retry_waits(monkeypatch):
+    """Hermes' waits between retries cut to nothing; the retries themselves are what these tests count."""
+    from agent import turn_api_error, turn_recovery
+
+    wait = turn_recovery.interruptible_backoff_sleep
+
+    def at_once(agent, wait_time, *args, **kwargs):
+        return wait(agent, 0, *args, **kwargs)
+
+    monkeypatch.setattr(turn_recovery, "interruptible_backoff_sleep", at_once)
+    monkeypatch.setattr(turn_api_error, "interruptible_backoff_sleep", at_once)
+
+
+def recovery_cycles(cycles):
+    home = Path(os.environ["HERMES_HOME"])
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.yaml").write_text(f"agent:\n  auto_recovery_cycles: {cycles}\n")
+
+
+def requests_for_a_turn(fake, frames):
+    """How many WebSocket requests Copilot gets for one agent turn whose every request it answers with ``frames``."""
+    fake.scenario.catalog = sample_catalog()
+    fake.scenario.ws_frames = frames
+    before = len(fake.requests("GET", "/responses"))
+    agent = agent_for(fake, "gpt-6-luna-ws", "codex_responses")
+    try:
+        agent.run_conversation("hi")
+    finally:
+        agent.close()
+    return len(fake.requests("GET", "/responses")) - before
+
+
+STARTED = event("response.created", response={**RESPONSE, "status": "in_progress"})
+SERVICE_ERRORS = {
+    "server error": event("error", status=500, error={"type": "server_error", "code": "server_error", "message": "boom"}),
+    "rate limit": event("error", status=429, error={"code": "rate_limit_exceeded", "message": "Too many requests"}),
+    "invalid request": event("error", status=400, error={"code": "invalid_request_body", "message": "Bad input"}),
+}
+FAILED = event("response.failed", response={**RESPONSE, "status": "failed", "error": {"code": "server_error", "message": "x"}})
+
+
+@pytest.mark.parametrize("cycles", [0, 5])
+@pytest.mark.parametrize("name", list(SERVICE_ERRORS))
+def test_an_error_frame_after_the_first_event_costs_the_requests_it_costs_before_it(fake, no_retry_waits, name, cycles):
+    recovery_cycles(cycles)
+
+    before = requests_for_a_turn(fake, [SERVICE_ERRORS[name]])
+    after = requests_for_a_turn(fake, [STARTED, SERVICE_ERRORS[name]])
+
+    assert after == before
+
+
+@pytest.mark.parametrize("cycles", [0, 5])
+def test_a_rate_limit_after_the_first_event_is_retried_as_often_as_a_failed_response(fake, no_retry_waits, cycles):
+    recovery_cycles(cycles)
+
+    assert requests_for_a_turn(fake, [STARTED, SERVICE_ERRORS["rate limit"]]) == requests_for_a_turn(fake, [STARTED, FAILED])
+
+
+def test_an_invalid_request_refused_after_the_first_event_is_not_sent_again(fake, no_retry_waits):
+    recovery_cycles(5)
+
+    assert requests_for_a_turn(fake, [STARTED, SERVICE_ERRORS["invalid request"]]) == 1
+
+
+def test_a_socket_that_closes_after_the_first_event_is_retried_as_a_dropped_connection(fake, no_retry_waits):
+    recovery_cycles(0)
+
+    refused = requests_for_a_turn(fake, [STARTED, SERVICE_ERRORS["server error"]])
+    dropped = requests_for_a_turn(fake, [STARTED])
+
+    assert dropped > refused
+
+
+@pytest.mark.parametrize("name", ["server error", "invalid request"])
+def test_an_auxiliary_task_sends_an_error_frame_after_the_first_event_as_often_as_one_before_it(fake, auxiliary, name):
+    fake.scenario.catalog = sample_catalog()
+    request = dict(task="compression", messages=[{"role": "user", "content": "summarise this"}],
+                   main_runtime=main_runtime("gpt-6-luna-ws"))
+    counts, failures = [], []
+    for frames in ([SERVICE_ERRORS[name]], [STARTED, SERVICE_ERRORS[name]]):
+        fake.scenario.ws_frames = frames
+        before = len(fake.requests("GET", "/responses"))
+        with pytest.raises(Exception) as failure:
+            auxiliary.call_llm(**request)
+        counts.append(len(fake.requests("GET", "/responses")) - before)
+        failures.append(str(failure.value))
+
+    assert counts[1] == counts[0]
+    error = SERVICE_ERRORS[name]["error"]
+    assert error["code"] in failures[1] and error["message"] in failures[1]
+    assert FAKE_PAT not in failures[1] and FAKE_TOKEN_BEARER not in failures[1]

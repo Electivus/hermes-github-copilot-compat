@@ -208,17 +208,27 @@ def test_an_error_frame_without_a_status_is_a_bad_request(harness, fake):
     assert error.value.code == "model_not_supported"
 
 
-def test_an_error_frame_in_the_middle_of_the_stream_ends_it_with_an_error(harness, fake):
+@pytest.mark.parametrize("frame", [
+    event("error", status=429, error={"code": "rate_limited", "message": "slow down"}),
+    event("error", status=503, error={"type": "server_error", "code": "overloaded", "message": "try later"}),
+    event("error", error={"code": "model_not_supported", "message": "no such model"}),
+])
+def test_an_error_frame_in_the_middle_of_the_stream_is_the_error_it_is_before_any_event(harness, fake, frame):
     h = harness(sample_catalog())
-    fake.scenario.ws_frames = [*text_events("a")[:3], event("error", error={"code": "server_error", "message": "boom"})]
+    fake.scenario.ws_frames = [frame]
+    with pytest.raises(openai.APIStatusError) as before:
+        ask(h.client)
+    fake.scenario.ws_frames = [*text_events("a")[:3], frame]
     seen = []
 
-    with pytest.raises(TRANSPORT_FAILURE) as error:
+    with pytest.raises(openai.APIStatusError) as during:
         for item in h.client.responses.create(model="gpt-6-luna-ws", input="hi", stream=True):
             seen.append(item.type)
 
-    assert isinstance(cause_of(error.value), httpx.ReadError)
-    assert "boom" in str(cause_of(error.value))
+    assert type(during.value) is type(before.value)
+    assert (during.value.status_code, during.value.body) == (before.value.status_code, before.value.body)
+    assert frame["error"]["code"] in str(during.value) and frame["error"]["message"] in str(during.value)
+    assert FAKE_RAW_TOKEN not in str(during.value) and FAKE_TOKEN_BEARER not in str(during.value)
     assert seen == ["response.created", "response.output_item.added", "response.output_text.delta"]
 
 
