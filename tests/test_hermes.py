@@ -5,6 +5,7 @@ Runs only through ``tests/run_with_hermes.py`` (see its docstring). Plain ``pyte
 
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import os
 import sys
@@ -15,9 +16,10 @@ from pathlib import Path
 import pytest
 from catalogs import sample_catalog
 from conftest import FAKE_PAT, ROOT
+from fake_copilot import FAKE_TOKEN_BEARER
 from test_catalog_renewal import wait_for
 from test_chat import chunk
-from test_websocket import text_events
+from test_websocket import RESPONSE, event, text_events
 
 providers = pytest.importorskip("providers", reason="needs a Hermes checkout: tests/run_with_hermes.py")
 
@@ -405,6 +407,73 @@ def test_closing_the_agent_stops_a_catalog_renewal_in_flight_without_waiting_for
     assert "ok" in reply and reached
     assert threads and all(thread.daemon for thread in threads)
     assert closed_in < 1 and stopped
+
+
+@pytest.fixture
+def auxiliary():
+    """Hermes' auxiliary client, with no client cached from another test's fake Copilot."""
+    from agent import auxiliary_client
+
+    auxiliary_client.shutdown_cached_clients()
+    yield auxiliary_client
+    auxiliary_client.shutdown_cached_clients()
+
+
+def main_runtime(model):
+    """The runtime a turn hands Hermes' auxiliary tasks when this provider is the main one."""
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+
+    runtime = resolve_runtime_provider(requested="github-copilot-compat", target_model=model)
+    return {"model": model, "provider": "github-copilot-compat", "base_url": runtime["base_url"],
+            "api_key": runtime["api_key"], "api_mode": runtime["api_mode"]}
+
+
+def test_the_session_title_of_a_ws_model_comes_over_the_websocket(fake, auxiliary):
+    from agent.title_generator import generate_title
+
+    fake.scenario.catalog = sample_catalog()
+    fake.scenario.ws_frames = text_events('{"title": "Favourite colour"}')
+
+    title = generate_title("Remember that my favourite colour is teal.", main_runtime=main_runtime("gpt-6-luna-ws"))
+
+    assert title == "Favourite colour"
+    frame = fake.requests("GET", "/responses")[0].body
+    assert (frame["type"], frame["model"], frame["initiator"]) == ("response.create", "gpt-6-luna", "agent")
+    assert fake.requests("POST", "/chat/completions") == []
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+def test_an_auxiliary_task_on_a_ws_model_answers_from_the_websocket(fake, auxiliary, mode):
+    fake.scenario.catalog = sample_catalog()
+    fake.scenario.ws_frames = text_events("the summary")
+    request = dict(task="compression", messages=[{"role": "user", "content": "summarise this"}],
+                   main_runtime=main_runtime("gpt-6-luna-ws"))
+
+    if mode == "sync":
+        response = auxiliary.call_llm(**request)
+    else:
+        response = asyncio.run(auxiliary.async_call_llm(**request))
+
+    assert response.choices[0].message.content == "the summary"
+    assert fake.requests("GET", "/responses")[0].body["model"] == "gpt-6-luna"
+    assert fake.requests("POST", "/chat/completions") == []
+
+
+def test_a_copilot_failure_in_an_auxiliary_task_is_reported_with_its_reason_and_no_token(fake, auxiliary):
+    from agent.title_generator import generate_title
+
+    fake.scenario.catalog = sample_catalog()
+    failed = {**RESPONSE, "status": "failed", "error": {"code": "server_error", "message": "The model failed."}}
+    fake.scenario.ws_frames = [event("response.created", response={**RESPONSE, "status": "in_progress"}),
+                               event("response.failed", response=failed)]
+    failures = []
+
+    title = generate_title("Remember that my favourite colour is teal.", main_runtime=main_runtime("gpt-6-luna-ws"),
+                           failure_callback=lambda task, error: failures.append(str(error)))
+
+    assert title is None
+    assert len(failures) == 1 and "server_error" in failures[0] and "The model failed." in failures[0]
+    assert FAKE_PAT not in failures[0] and FAKE_TOKEN_BEARER not in failures[0]
 
 
 def test_a_claude_turns_opaque_reasoning_goes_back_with_the_next_request(fake):
