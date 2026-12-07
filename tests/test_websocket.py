@@ -198,18 +198,34 @@ def test_an_error_frame_before_any_event_is_an_http_error_with_its_status(harnes
     assert "slow down" in str(error.value)
 
 
+@pytest.mark.parametrize("key", ["status", "status_code"])
+def test_an_error_frame_with_a_status_of_its_own_keeps_it_whatever_its_code(harness, fake, key):
+    h = harness(sample_catalog())
+    fake.scenario.ws_frames = [event("error", **{key: 503}, error={"code": "not_found", "message": "gone for now"})]
+
+    with pytest.raises(openai.InternalServerError) as raised:
+        ask(h.client)
+
+    assert raised.value.status_code == 503
+
+
 ERRORS_WITHOUT_A_STATUS = [
     ({"code": "service_unavailable"}, openai.InternalServerError, 503),
     ({"code": "internal_error"}, openai.InternalServerError, 500),
     ({"code": "a_code_copilot_has_not_documented"}, openai.InternalServerError, 500),
     ({"code": "model_overloaded"}, openai.RateLimitError, 429),
     ({"code": "user_global_rate_limited:enterprise"}, openai.RateLimitError, 429),
+    ({"code": "rate_limit_exceeded"}, openai.RateLimitError, 429),
+    ({"code": "extension_blocked"}, openai.RateLimitError, 429),
     ({"code": "quota_exceeded"}, openai.APIStatusError, 402),
     ({"code": "content_filter"}, openai.UnprocessableEntityError, 422),
     ({"code": "not_found"}, openai.NotFoundError, 404),
     ({"code": "request_too_large"}, openai.APIStatusError, 413),
     ({"code": "bad_request"}, openai.BadRequestError, 400),
+    ({"code": "model_not_supported"}, openai.BadRequestError, 400),
+    ({"code": "unsupported_api_for_model"}, openai.BadRequestError, 400),
     ({"code": "model_not_supported", "type": "invalid_request_error"}, openai.BadRequestError, 400),
+    ({"code": "a_code_copilot_has_not_documented", "type": "invalid_request_error"}, openai.BadRequestError, 400),
 ]
 
 

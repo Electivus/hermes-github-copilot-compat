@@ -28,14 +28,16 @@ MAX_ERROR_MESSAGE = 500
 _NEWLINES = re.compile(r"\r\n|\r|\n")
 
 
-# The status of an error frame that has none, from its ``code`` up to any ``:``, or else its ``type``. The
+# The status of an error frame that has none, from its ``code`` up to any ``:``, or else its ``type``. Most
 # codes are those VS Code's Copilot Chat client names a kind of failure by: rate limit, quota, content filter,
 # not found, request too large, bad request, service unavailable. Each gets the HTTP status of that failure.
+# The rest are codes Copilot or OpenAI send with an HTTP status: ``model_not_supported`` and
+# ``unsupported_api_for_model`` with 400, ``extension_blocked`` and OpenAI's ``rate_limit_exceeded`` with 429.
 # ``invalid_request_error`` is the type of the request errors in OpenAI's WebSocket mode.
 _STATUS_BY_CODE: dict[str, int] = {
     **dict.fromkeys(
         ("rate_limited", "user_model_rate_limited", "user_global_rate_limited", "integration_rate_limited",
-         "model_overloaded", "agent_mode_limit_exceeded"),
+         "model_overloaded", "agent_mode_limit_exceeded", "rate_limit_exceeded", "extension_blocked"),
         429,
     ),
     **dict.fromkeys(
@@ -46,45 +48,64 @@ _STATUS_BY_CODE: dict[str, int] = {
     "content_filter": 422,
     "not_found": 404,
     "request_too_large": 413,
-    "bad_request": 400,
-    "invalid_request_error": 400,
+    **dict.fromkeys(("bad_request", "model_not_supported", "unsupported_api_for_model", "invalid_request_error"), 400),
     "service_unavailable": 503,
 }
 # Any other code is a server error, as that client reads it: a transient one is retried instead of ending the
 # turn, and a permanent one costs the retries Hermes gives a 500.
 UNKNOWN_ERROR_STATUS = 500
+# Codes VS Code's client gives up on whose status alone Hermes retries: a 404 whose message names no model, and
+# a 429. The response for such a frame without a status carries ``FINAL_REFUSAL`` in its extensions, and the
+# provider's error classifier tells Hermes not to send the request again.
+FINAL_CODES = frozenset({"not_found", "extension_blocked"})
+FINAL_REFUSAL = "github_copilot_compat_final_refusal"
 
 
-def _status_of(message: Mapping[str, Any], detail: Mapping[str, Any]) -> int:
+def _status_of(message: Mapping[str, Any], detail: Mapping[str, Any]) -> tuple[int, bool]:
+    """The status of an error frame, and whether it is a refusal Hermes must not send again."""
     for key in ("status", "status_code"):
         value = message.get(key)
         if isinstance(value, int) and not isinstance(value, bool) and 400 <= value <= 599:
-            return value
+            return value, False
     for value in (detail.get("code"), detail.get("type")):
         name = value.split(":")[0] if isinstance(value, str) else None
         if name in _STATUS_BY_CODE:
-            return _STATUS_BY_CODE[name]
-    return UNKNOWN_ERROR_STATUS
+            return _STATUS_BY_CODE[name], name in FINAL_CODES
+    return UNKNOWN_ERROR_STATUS, False
 
 
 def error_response(
-    status: int, message: str, code: str | None = None, kind: str | None = None, request: httpx.Request | None = None
+    status: int,
+    message: str,
+    code: str | None = None,
+    kind: str | None = None,
+    request: httpx.Request | None = None,
+    *,
+    final: bool = False,
 ) -> httpx.Response:
     """An HTTP error the OpenAI SDK raises as an API status error, so Hermes classifies it as it would a REST one."""
     error = {"message": message[:MAX_ERROR_MESSAGE], "code": code, "type": kind}
-    return httpx.Response(status, json={"error": error}, headers={"content-type": "application/json"}, request=request)
+    return httpx.Response(
+        status,
+        json={"error": error},
+        headers={"content-type": "application/json"},
+        request=request,
+        extensions={FINAL_REFUSAL: True} if final else {},
+    )
 
 
 def _error_frame_response(message: Mapping[str, Any], request: httpx.Request | None = None) -> httpx.Response:
     nested = message.get("error")
     detail: Mapping[str, Any] = nested if isinstance(nested, dict) else message
     text, code, kind = (detail.get(key) for key in ("message", "code", "type"))
+    status, final = _status_of(message, detail)
     return error_response(
-        _status_of(message, detail),
+        status,
         text if isinstance(text, str) else "Copilot WebSocket returned an error",
         code if isinstance(code, str) else None,
         kind if isinstance(kind, str) else None,
         request,
+        final=final,
     )
 
 

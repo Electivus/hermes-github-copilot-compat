@@ -11,6 +11,7 @@ from typing import Any
 from collections.abc import Mapping
 from urllib.parse import urlsplit
 
+import httpx
 from providers.base import ProviderProfile
 
 from .client import CompatClient
@@ -25,6 +26,7 @@ from .credentials import (
     resolve_token,
 )
 from .session import CATALOGS, DEFAULT_BASE_URL, CatalogError, CompatSession
+from .websocket import FINAL_REFUSAL
 from .wire import build_http_client
 
 logger = logging.getLogger(__name__)
@@ -179,6 +181,15 @@ class CompatProfile(ProviderProfile):
         return CompatClient(**options, http_client=build_http_client(session))
 
 
+def classify_api_error(error: Exception, **_: Any) -> dict[str, Any] | None:
+    """Hermes' verdict on a Copilot refusal the WebSocket marked final: an error of no known kind that retrying
+    cannot fix, so the turn ends on Copilot's status and message. Any other error is left to Hermes."""
+    response = getattr(error, "response", None)
+    if isinstance(response, httpx.Response) and response.extensions.get(FINAL_REFUSAL):
+        return {"reason": "unknown", "retryable": False, "should_fallback": True}
+    return None
+
+
 profile = CompatProfile(
     name=PROVIDER_NAME,
     aliases=ALIASES,
@@ -201,4 +212,5 @@ profile = CompatProfile(
     message_carrier_opaque=OPAQUE_CARRIER,
     message_carrier_text=TEXT_CARRIER,
     replays_tool_call_signatures=True,
+    classify_api_error=classify_api_error,
 )
