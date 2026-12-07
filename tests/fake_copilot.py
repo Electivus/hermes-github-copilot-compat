@@ -42,6 +42,8 @@ class Scenario:
     ws_handshake_status: int | None = None
     ws_unauthorized_once: bool = False
     ws_frames: list[Any] = field(default_factory=list)
+    # Frames for the next sockets, one list per socket in order; ``ws_frames`` once they run out.
+    ws_frames_per_socket: list[list[Any]] = field(default_factory=list)
     ws_close_after_frames: bool = True
     ws_hold: bool = False
 
@@ -160,7 +162,8 @@ class FakeCopilot:
         message = await socket.receive()
         if message.type == WSMsgType.TEXT:
             self.seen[-1].body = json.loads(message.data)
-            for frame in self.scenario.ws_frames:
+            queued = self.scenario.ws_frames_per_socket
+            for frame in queued.pop(0) if queued else self.scenario.ws_frames:
                 await socket.send_str(frame if isinstance(frame, str) else json.dumps(frame))
             if self.scenario.ws_hold:
                 async for _ in socket:

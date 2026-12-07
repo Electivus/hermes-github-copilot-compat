@@ -198,27 +198,73 @@ def test_an_error_frame_before_any_event_is_an_http_error_with_its_status(harnes
     assert "slow down" in str(error.value)
 
 
-def test_an_error_frame_without_a_status_is_a_bad_request(harness, fake):
+@pytest.mark.parametrize("key", ["status", "status_code"])
+def test_an_error_frame_with_a_status_of_its_own_keeps_it_whatever_its_code(harness, fake, key):
     h = harness(sample_catalog())
-    fake.scenario.ws_frames = [event("error", error={"code": "model_not_supported", "message": "no such model"})]
+    fake.scenario.ws_frames = [event("error", **{key: 503}, error={"code": "not_found", "message": "gone for now"})]
 
-    with pytest.raises(openai.BadRequestError) as error:
+    with pytest.raises(openai.InternalServerError) as raised:
         ask(h.client)
 
-    assert error.value.code == "model_not_supported"
+    assert raised.value.status_code == 503
 
 
-def test_an_error_frame_in_the_middle_of_the_stream_ends_it_with_an_error(harness, fake):
+ERRORS_WITHOUT_A_STATUS = [
+    ({"code": "service_unavailable"}, openai.InternalServerError, 503),
+    ({"code": "internal_error"}, openai.InternalServerError, 500),
+    ({"code": "a_code_copilot_has_not_documented"}, openai.InternalServerError, 500),
+    ({"code": "model_overloaded"}, openai.RateLimitError, 429),
+    ({"code": "user_global_rate_limited:enterprise"}, openai.RateLimitError, 429),
+    ({"code": "rate_limit_exceeded"}, openai.RateLimitError, 429),
+    ({"code": "extension_blocked"}, openai.RateLimitError, 429),
+    ({"code": "quota_exceeded"}, openai.APIStatusError, 402),
+    ({"code": "content_filter"}, openai.UnprocessableEntityError, 422),
+    ({"code": "not_found"}, openai.NotFoundError, 404),
+    ({"code": "request_too_large"}, openai.APIStatusError, 413),
+    ({"code": "bad_request"}, openai.BadRequestError, 400),
+    ({"code": "model_not_supported"}, openai.BadRequestError, 400),
+    ({"code": "unsupported_api_for_model"}, openai.BadRequestError, 400),
+    ({"code": "model_not_supported", "type": "invalid_request_error"}, openai.BadRequestError, 400),
+    ({"code": "a_code_copilot_has_not_documented", "type": "invalid_request_error"}, openai.BadRequestError, 400),
+]
+
+
+@pytest.mark.parametrize(("error", "kind", "status"), ERRORS_WITHOUT_A_STATUS,
+                         ids=[" ".join(error.values()) for error, _, _ in ERRORS_WITHOUT_A_STATUS])
+def test_an_error_frame_without_a_status_gets_the_status_copilot_gives_its_code(harness, fake, error, kind, status):
     h = harness(sample_catalog())
-    fake.scenario.ws_frames = [*text_events("a")[:3], event("error", error={"code": "server_error", "message": "boom"})]
+    fake.scenario.ws_frames = [event("error", error={**error, "message": "from Copilot"})]
+
+    with pytest.raises(openai.APIStatusError) as raised:
+        ask(h.client)
+
+    assert type(raised.value) is kind
+    assert raised.value.status_code == status
+    assert raised.value.code == error["code"]
+
+
+@pytest.mark.parametrize("frame", [
+    event("error", status=429, error={"code": "rate_limited", "message": "slow down"}),
+    event("error", status=503, error={"type": "server_error", "code": "overloaded", "message": "try later"}),
+    event("error", error={"code": "model_not_supported", "message": "no such model"}),
+    event("error", error={"code": "service_unavailable", "message": "service temporarily unavailable, please retry"}),
+])
+def test_an_error_frame_in_the_middle_of_the_stream_is_the_error_it_is_before_any_event(harness, fake, frame):
+    h = harness(sample_catalog())
+    fake.scenario.ws_frames = [frame]
+    with pytest.raises(openai.APIStatusError) as before:
+        ask(h.client)
+    fake.scenario.ws_frames = [*text_events("a")[:3], frame]
     seen = []
 
-    with pytest.raises(TRANSPORT_FAILURE) as error:
+    with pytest.raises(openai.APIStatusError) as during:
         for item in h.client.responses.create(model="gpt-6-luna-ws", input="hi", stream=True):
             seen.append(item.type)
 
-    assert isinstance(cause_of(error.value), httpx.ReadError)
-    assert "boom" in str(cause_of(error.value))
+    assert type(during.value) is type(before.value)
+    assert (during.value.status_code, during.value.body) == (before.value.status_code, before.value.body)
+    assert frame["error"]["code"] in str(during.value) and frame["error"]["message"] in str(during.value)
+    assert FAKE_RAW_TOKEN not in str(during.value) and FAKE_TOKEN_BEARER not in str(during.value)
     assert seen == ["response.created", "response.output_item.added", "response.output_text.delta"]
 
 

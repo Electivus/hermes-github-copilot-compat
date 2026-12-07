@@ -151,6 +151,7 @@ class CompatTransport(httpx.BaseTransport):
                 handshake_headers(request, token.value),
                 frame,
                 self.sockets,
+                request,
                 connect_timeout=connect_timeout if connect_timeout is not None else DEFAULT_CONNECT_TIMEOUT,
                 read_timeout=_timeout(request, "read"),
             )

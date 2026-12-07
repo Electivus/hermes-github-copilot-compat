@@ -54,6 +54,37 @@ A model that a policy disables, or that does not support tool calls, is left out
 
 **Auxiliary tasks.** Hermes' auxiliary tasks (the session title and context compression among them) default to the main model and ask its client for Chat Completions. For a `-ws` model the client sends such a request over the WebSocket, through the adapter Hermes itself puts around a Responses-only model of a built-in provider, so these tasks need no setting of their own. A failure Copilot reports there reaches Hermes as an error with Copilot's code and message, which Hermes logs (`Title generation failed: ...`).
 
+That adapter is `CodexAuxiliaryClient` in Hermes' `agent/auxiliary_client.py`, a class internal to Hermes, not a plugin API. The plugin is tested against the Hermes commit that the `hermes` CI job pins, `081854ff2bb658b366834aa245550d8841b097bd`. In a Hermes where that class is missing or takes other arguments, only the auxiliary tasks of a `-ws` model fail, with an import error or a type error. The main turn and the Chat Completions models keep working.
+
+The adapter sends no output limit, no temperature and no `response_format`. The title request asks for JSON through `response_format`, so the title comes from whatever the model writes, which Hermes' title parser also reads as plain text.
+
+Two optional Hermes settings do not work with this path yet:
+
+- `auxiliary.stream_only_base_urls` with an entry that matches this provider's endpoint, `github-copilot-compat.invalid`. Every async auxiliary call of a `-ws` model, vision among them, then fails with a `TypeError`. Hermes asks the async client for a stream, the adapter answers with a finished response, and the async client cannot read that response as chunks. Sync calls still work.
+- `auxiliary.<task>.no_progress_timeout`, such as `auxiliary.compression.no_progress_timeout`. Hermes passes it only to an adapter it built itself, so this adapter keeps Hermes' default no-progress window. The request timeout still reaches the socket.
+
+To keep the auxiliary tasks off the WebSocket, pin each one to this provider and a model without `-ws`. Use a model that takes images for vision:
+
+```bash
+hermes config set auxiliary.title_generation.provider github-copilot-compat
+hermes config set auxiliary.title_generation.model claude-haiku-4.5
+hermes config set auxiliary.compression.provider github-copilot-compat
+hermes config set auxiliary.compression.model claude-haiku-4.5
+hermes config set auxiliary.vision.provider github-copilot-compat
+hermes config set auxiliary.vision.model claude-haiku-4.5
+```
+
+**Errors.** Copilot refuses a WebSocket request with an `error` frame. Before or after the first response event, the plugin turns that frame into the error the OpenAI SDK raises for an HTTP answer with the same status, `code`, `type` and `message`. The plugin cuts the message to its first 500 characters and passes it on otherwise as Copilot sent it, without any sanitizing. The status is the frame's `status`, or its `status_code`, when it has one. A frame without either gets it from its `code` up to any `:`, or from its `type` when the code is not one of these:
+
+- 429 for a rate limit: `rate_limited`, `user_model_rate_limited`, `user_global_rate_limited`, `integration_rate_limited`, `model_overloaded`, `agent_mode_limit_exceeded`, OpenAI's `rate_limit_exceeded`, and `extension_blocked`.
+- 402 for a quota: `quota_exceeded`, `free_quota_exceeded`, `overage_limit_reached`, `billing_not_configured`, `additional_spend_limit_reached`.
+- 422 for `content_filter`, 404 for `not_found`, 413 for `request_too_large`, and 503 for `service_unavailable`.
+- 400 for `bad_request`, `model_not_supported`, `unsupported_api_for_model`, and the type `invalid_request_error`.
+
+The codes are those VS Code's Copilot Chat client names a kind of failure by, plus the ones Copilot or OpenAI send with that HTTP status. Any other code, `internal_error` included, is 500: a transient error Copilot gives no known code is retried instead of ending the turn, and a permanent one costs the retries Hermes gives a 500. Hermes then classifies the error as it classifies the same answer from an HTTP endpoint: with the Hermes commit above, a 429 or 5xx is retried, and a 400 with an invalid-request code is not. Two codes without a status are the exception. VS Code's client gives up on `not_found` and `extension_blocked`, while Hermes retries a 404 whose message names no model and a 429, so the provider tells Hermes that the error is of no kind it knows and that retrying will not help; the error keeps its 404 or 429. A socket that closes before a terminal event, or a frame that is not an event, is a network failure, and Hermes retries it as one.
+
+When Hermes gives up, the chat shows the status and Copilot's message, which Hermes may shorten further. The code is not shown there; it is in Hermes' logs of each attempt.
+
 **Reasoning effort.** A level goes out only when the catalog declares it for the model. Any other level is dropped, not rounded to a declared one, because Copilot answers a level outside the declared ones with a 400.
 
 **Context size.** A model defaults to the size Copilot recommends for it. When that is smaller than the whole prompt budget, the same model also has an entry with the suffix `-long` (`claude-haiku-5.5-long`, `gpt-6-luna-ws-long`) whose context window is the whole budget, computed as VS Code computes it.
