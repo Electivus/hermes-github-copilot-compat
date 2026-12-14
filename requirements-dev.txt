@@ -1,5 +1,5 @@
 httpx==0.29.0
-openai==3.63.0
+openai==3.66.0
 websockets==17.4
 aiohttp==3.14.5
 pytest>=9.2.0,<10
